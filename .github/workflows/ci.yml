@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: codeatlas-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -56,9 +60,6 @@ jobs:
   container:
     runs-on: ubuntu-latest
     needs: [backend-tests, frontend-build]
-    permissions:
-      contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v6
       - name: Build and start the stack
@@ -70,18 +71,18 @@ jobs:
             http://localhost:8000/api/repositories | jq -e '.chunk_count > 0'
           curl -fsS -H 'Content-Type: application/json' -d '{"repository":"soul999cpu/codeatlas","query":"scan_repository"}' \
             http://localhost:8000/api/search | jq -e '.results | any(.source_url | test("#L[0-9]+-L[0-9]+$"))'
-      - name: Publish a verified image to GitHub Container Registry
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ACTOR: ${{ github.actor }}
-        run: |
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker image tag codeatlas:local "$image:$GITHUB_SHA"
-          docker image tag codeatlas:local "$image:main"
-          docker push "$image:$GITHUB_SHA"
-          docker push "$image:main"
+      - name: Export the verified Docker image
+        if: github.ref == 'refs/heads/main'
+        run: docker save codeatlas:local | gzip -1 > codeatlas-image.tar.gz
+      - name: Publish the image on the workflow run
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: codeatlas-image-${{ github.sha }}
+          path: codeatlas-image.tar.gz
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
       - name: Show container logs on failure
         if: failure()
         run: docker compose logs

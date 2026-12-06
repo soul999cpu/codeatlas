@@ -87,7 +87,14 @@ One local run indexed [snapshot `c6b933c`](https://github.com/soul999cpu/codeatl
 
 ## Deploy the container
 
-The `main` workflow publishes the validated application image to GitHub Container Registry under the full commit SHA and the `main` tag. You can also build the image directly from this repository.
+Each successful `main` run publishes a verified Linux Docker image archive for seven days. Download and unzip its artifact from [GitHub Actions](https://github.com/soul999cpu/codeatlas/actions/workflows/ci.yml), then load the archive and start the stack from this repository:
+
+```bash
+docker load -i codeatlas-image.tar.gz
+docker compose up --no-build --wait
+```
+
+You can also build the image directly from this repository at any time.
 
 For a hosted deployment, supply a separate PostgreSQL database with pgvector and provision the `vector` extension if your application role cannot enable it. Set `DATABASE_URL` via the host’s environment configuration. Imports on a standalone service are disabled by default. If you enable imports on a shared instance, set `CODEATLAS_IMPORT_TOKEN` and send it as a bearer token.
 
