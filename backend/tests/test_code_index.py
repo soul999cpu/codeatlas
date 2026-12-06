@@ -60,3 +60,15 @@ def test_hybrid_search_and_permalinks(postgres_store, repository_id):
 
     index.index(RepositorySnapshot(repository_id, "2" * 40, [files[1]]))
     assert index.search(repository_id, "verify_token", "keyword", 5).results == []
+
+
+def test_symbol_declarations_rank_ahead_of_imports(postgres_store, repository_id):
+    index = CodeIndex(postgres_store, TestEmbedder())
+    index.index(RepositorySnapshot(repository_id, "3" * 40, [
+        make_file("a_calls.py", "from z_module import scan_repository\nscan_repository()\n"),
+        make_file("z_module.py", "def scan_repository():\n    return []\n"),
+    ]))
+
+    for mode in ("keyword", "hybrid"):
+        hits = index.search(repository_id, "scan_repository", mode, 2).results
+        assert [hit.path for hit in hits] == ["z_module.py", "a_calls.py"]

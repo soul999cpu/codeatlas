@@ -73,6 +73,10 @@ class RepositoryStore:
                 CREATE INDEX IF NOT EXISTS code_chunks_document_idx
                 ON codeatlas.code_chunks USING gin (document)
             """)
+            connection.execute("""
+                ALTER TABLE codeatlas.code_chunks
+                ADD COLUMN IF NOT EXISTS symbol_text text NOT NULL DEFAULT ''
+            """)
 
     def save_snapshot(
         self, snapshot: RepositorySnapshot, chunks: Sequence[IndexedChunk] = ()
@@ -102,11 +106,11 @@ class RepositoryStore:
             languages = {file.path: file.language for file in snapshot.files}
             cursor.executemany("""
                 INSERT INTO codeatlas.code_chunks
-                    (repo_slug, path, language, start_line, end_line, content, search_text, embedding)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector)
+                    (repo_slug, path, language, start_line, end_line, content, search_text, symbol_text, embedding)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
             """, [
                 (snapshot.slug, item.chunk.path, languages[item.chunk.path], item.chunk.start_line,
-                 item.chunk.end_line, item.chunk.content, item.search_text, _vector(item.embedding))
+                 item.chunk.end_line, item.chunk.content, item.search_text, item.symbol_text, _vector(item.embedding))
                 for item in chunks
             ])
             return saved
@@ -130,7 +134,8 @@ class RepositoryStore:
             return SourceFile.model_validate(row) if row else None
 
     def search(
-        self, slug: str, lexical_query: str, query_vector: list[float] | None, mode: SearchMode, limit: int
+        self, slug: str, lexical_query: str, query_vector: list[float] | None, mode: SearchMode, limit: int,
+        *, exact_identifier: bool,
     ) -> SearchResult | None:
         with self.connect() as connection:
             # A concurrent re-index cannot mix excerpts from one commit with links to another.
@@ -147,7 +152,8 @@ class RepositoryStore:
                     SELECT {_SEARCH_COLUMNS} FROM codeatlas.code_chunks,
                         to_tsquery('simple', %s) AS query
                     WHERE repo_slug = %s AND document @@ query
-                    ORDER BY ts_rank_cd(document, query) DESC, path, start_line
+                    ORDER BY (ts_rank_cd(document, query)
+                        + 2 * ts_rank_cd(to_tsvector('simple', symbol_text), query)) DESC, path, start_line
                     LIMIT %s
                 """, (lexical_query, slug, candidates)).fetchall()
             if query_vector is not None:
@@ -159,7 +165,7 @@ class RepositoryStore:
                 """, (slug, _vector(query_vector), candidates)).fetchall()
 
         commit = repository["commit_sha"]
-        hits = _fuse_rankings(rankings, slug, commit, limit)
+        hits = _fuse_rankings(rankings, slug, commit, limit, exact_identifier)
         return SearchResult(repository=slug, commit_sha=commit, mode=mode, results=hits)
 
 
@@ -167,10 +173,12 @@ def _vector(values: list[float]) -> str:
     return json.dumps(values, separators=(",", ":"), allow_nan=False)
 
 
-def _fuse_rankings(rankings, slug: str, commit: str, limit: int) -> list[SearchHit]:
+def _fuse_rankings(rankings, slug: str, commit: str, limit: int, exact_identifier: bool) -> list[SearchHit]:
     scores = {}
     hits = {}
+    preferred = "keyword" if exact_identifier else "semantic"
     for mode, rows in rankings.items():
+        weight = 2 if mode == preferred else 1
         for rank, row in enumerate(rows, start=1):
             key = (row["path"], row["start_line"])
             if key not in hits:
@@ -178,7 +186,14 @@ def _fuse_rankings(rankings, slug: str, commit: str, limit: int) -> list[SearchH
                 url += f"#L{row['start_line']}-L{row['end_line']}"
                 hits[key] = SearchHit(**row, source_url=url, matched_by=[])
             hits[key].matched_by.append(mode)
-            scores[key] = scores.get(key, 0.0) + 1 / (_RANK_OFFSET + rank)
+            scores[key] = scores.get(key, 0.0) + weight / (_RANK_OFFSET + rank)
 
-    keys = sorted(scores, key=lambda key: (-scores[key], key))[:limit]
-    return [hits[key] for key in keys]
+    unique_files = {}
+    additional_hits = []
+    for key in sorted(scores, key=lambda key: (-scores[key], key)):
+        path = key[0]
+        if path in unique_files:
+            additional_hits.append(hits[key])
+        else:
+            unique_files[path] = hits[key]
+    return [*unique_files.values(), *additional_hits][:limit]

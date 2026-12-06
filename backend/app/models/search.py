@@ -18,6 +18,7 @@ class CodeChunk:
 class IndexedChunk:
     chunk: CodeChunk
     search_text: str
+    symbol_text: str
     embedding: list[float]
 
 

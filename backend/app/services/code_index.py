@@ -18,6 +18,11 @@ _MAX_CHUNKS = 1500
 
 _IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_]*")
 _WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+")
+_DECLARATION = re.compile(
+    r"^\s*(?:(?:async|export|default|pub)\s+)*"
+    r"(?:def|class|function|fn|func|interface|struct|enum)\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+    re.MULTILINE,
+)
 _COMMON_QUERY_WORDS = set("a an and are be can could does for from how i in is it of on or that the this to used was we what when where which who with would you".split())
 
 
@@ -78,7 +83,10 @@ class CodeIndex:
 
         documents = [f"{chunk.path}\n{chunk.content}" for chunk in chunks]
         indexed = [
-            IndexedChunk(chunk, " ".join(search_tokens(document)), vector)
+            IndexedChunk(
+                chunk, " ".join(search_tokens(document)),
+                " ".join(symbol.lower() for symbol in _DECLARATION.findall(chunk.content)), vector,
+            )
             for chunk, document, vector in zip(chunks, documents, self.embedder.passages(documents), strict=True)
         ] if documents else []
         return self.store.save_snapshot(snapshot, indexed)
@@ -88,4 +96,5 @@ class CodeIndex:
         keywords = [term for term in terms if term not in _COMMON_QUERY_WORDS] or terms
         lexical_query = " | ".join(keywords[:32]) if mode != "semantic" else ""
         vector = self.embedder.query(query) if mode != "keyword" else None
-        return self.store.search(slug, lexical_query, vector, mode, limit)
+        exact_identifier = bool(_IDENTIFIER.fullmatch(query))
+        return self.store.search(slug, lexical_query, vector, mode, limit, exact_identifier=exact_identifier)
