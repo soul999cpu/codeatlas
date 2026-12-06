@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import BinaryIO
 
 from backend.app.models.source_file import SourceFile
 
@@ -43,16 +44,17 @@ def scan_repository(repository_path: str | Path) -> list[SourceFile]:
         subdirectories[:] = [
             name
             for name in subdirectories
-            if name.lower() not in SKIPPED_DIRECTORIES
+            if not skip_directory(name)
             and not (directory / name).is_junction()
         ]
         for filename in filenames:
             path = directory / filename
-            language = LANGUAGES_BY_EXTENSION.get(path.suffix.lower())
+            language = detect_language(path.suffix)
             if language is None or path.is_symlink() or not path.is_file():
                 continue
 
-            source_file = _read_source_file(path, root, language)
+            with path.open("rb") as source:
+                source_file = read_source_file(source, path.relative_to(root).as_posix(), language)
             if source_file is not None:
                 source_files.append(source_file)
 
@@ -63,9 +65,16 @@ def _raise_walk_error(error: OSError) -> None:
     raise error
 
 
-def _read_source_file(path: Path, root: Path, language: str) -> SourceFile | None:
-    with path.open("rb") as source:
-        data = source.read(MAX_SOURCE_FILE_BYTES + 1)
+def skip_directory(name: str) -> bool:
+    return name.lower() in SKIPPED_DIRECTORIES
+
+
+def detect_language(suffix: str) -> str | None:
+    return LANGUAGES_BY_EXTENSION.get(suffix.lower())
+
+
+def read_source_file(source: BinaryIO, path: str, language: str) -> SourceFile | None:
+    data = source.read(MAX_SOURCE_FILE_BYTES + 1)
 
     if len(data) > MAX_SOURCE_FILE_BYTES or b"\x00" in data:
         return None
@@ -76,7 +85,7 @@ def _read_source_file(path: Path, root: Path, language: str) -> SourceFile | Non
         return None
 
     return SourceFile(
-        path=path.relative_to(root).as_posix(),
+        path=path,
         language=language,
         content=content,
         size_bytes=len(data),
