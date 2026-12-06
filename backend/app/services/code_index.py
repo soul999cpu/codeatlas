@@ -96,5 +96,5 @@ class CodeIndex:
         keywords = [term for term in terms if term not in _COMMON_QUERY_WORDS] or terms
         lexical_query = " | ".join(keywords[:32]) if mode != "semantic" else ""
         vector = self.embedder.query(query) if mode != "keyword" else None
-        exact_identifier = bool(_IDENTIFIER.fullmatch(query))
-        return self.store.search(slug, lexical_query, vector, mode, limit, exact_identifier=exact_identifier)
+        exact_symbol = query.lower() if _IDENTIFIER.fullmatch(query) else None
+        return self.store.search(slug, lexical_query, vector, mode, limit, exact_symbol=exact_symbol)

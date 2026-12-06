@@ -135,7 +135,7 @@ class RepositoryStore:
 
     def search(
         self, slug: str, lexical_query: str, query_vector: list[float] | None, mode: SearchMode, limit: int,
-        *, exact_identifier: bool,
+        *, exact_symbol: str | None,
     ) -> SearchResult | None:
         with self.connect() as connection:
             # A concurrent re-index cannot mix excerpts from one commit with links to another.
@@ -149,13 +149,14 @@ class RepositoryStore:
             rankings = {}
             if lexical_query:
                 rankings["keyword"] = connection.execute(f"""
-                    SELECT {_SEARCH_COLUMNS} FROM codeatlas.code_chunks,
+                    SELECT {_SEARCH_COLUMNS}, %s = ANY(string_to_array(symbol_text, ' ')) AS declares_symbol
+                    FROM codeatlas.code_chunks,
                         to_tsquery('simple', %s) AS query
                     WHERE repo_slug = %s AND document @@ query
-                    ORDER BY (ts_rank_cd(document, query)
+                    ORDER BY declares_symbol DESC, (ts_rank_cd(document, query)
                         + 2 * ts_rank_cd(to_tsvector('simple', symbol_text), query)) DESC, path, start_line
                     LIMIT %s
-                """, (lexical_query, slug, candidates)).fetchall()
+                """, (exact_symbol or "", lexical_query, slug, candidates)).fetchall()
             if query_vector is not None:
                 rankings["semantic"] = connection.execute(f"""
                     SELECT {_SEARCH_COLUMNS} FROM codeatlas.code_chunks
@@ -165,7 +166,7 @@ class RepositoryStore:
                 """, (slug, _vector(query_vector), candidates)).fetchall()
 
         commit = repository["commit_sha"]
-        hits = _fuse_rankings(rankings, slug, commit, limit, exact_identifier)
+        hits = _fuse_rankings(rankings, slug, commit, limit, exact_symbol is not None)
         return SearchResult(repository=slug, commit_sha=commit, mode=mode, results=hits)
 
 
@@ -176,11 +177,14 @@ def _vector(values: list[float]) -> str:
 def _fuse_rankings(rankings, slug: str, commit: str, limit: int, exact_identifier: bool) -> list[SearchHit]:
     scores = {}
     hits = {}
+    declarations = set()
     preferred = "keyword" if exact_identifier else "semantic"
     for mode, rows in rankings.items():
         weight = 2 if mode == preferred else 1
         for rank, row in enumerate(rows, start=1):
             key = (row["path"], row["start_line"])
+            if row.get("declares_symbol"):
+                declarations.add(key)
             if key not in hits:
                 url = f"https://github.com/{slug}/blob/{commit}/{quote(row['path'], safe='/')}"
                 url += f"#L{row['start_line']}-L{row['end_line']}"
@@ -190,7 +194,7 @@ def _fuse_rankings(rankings, slug: str, commit: str, limit: int, exact_identifie
 
     unique_files = {}
     additional_hits = []
-    for key in sorted(scores, key=lambda key: (-scores[key], key)):
+    for key in sorted(scores, key=lambda key: (key not in declarations, -scores[key], key)):
         path = key[0]
         if path in unique_files:
             additional_hits.append(hits[key])
