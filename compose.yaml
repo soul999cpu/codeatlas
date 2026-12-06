@@ -1,0 +1,39 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: codeatlas
+      POSTGRES_USER: codeatlas
+      POSTGRES_PASSWORD: codeatlas-local
+    ports:
+      - "127.0.0.1:${CODEATLAS_DB_PORT:-5433}:5432"
+    volumes:
+      - codeatlas-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U codeatlas -d codeatlas"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    image: codeatlas:local
+    environment:
+      DATABASE_URL: postgresql://codeatlas:codeatlas-local@db:5432/codeatlas
+      CODEATLAS_ENABLE_IMPORT: ${CODEATLAS_ENABLE_IMPORT:-true}
+      CODEATLAS_IMPORT_TOKEN: ${CODEATLAS_IMPORT_TOKEN:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      CODEATLAS_GEMINI_MODEL: ${CODEATLAS_GEMINI_MODEL:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${CODEATLAS_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  codeatlas-data:
